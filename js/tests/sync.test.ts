@@ -1,5 +1,8 @@
+import beamClient from "../lib";
 import { FileSyncer } from "../lib/sync";
 import { spawnSync } from "child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
 
 describe("FileSyncer - GitIgnore-Compliant Pattern Matching", () => {
@@ -376,5 +379,68 @@ describe("FileSyncer - ZIP timestamp normalization", () => {
     );
 
     expect(tokyoTimestamp).not.toBe(utcTimestamp);
+  });
+});
+
+describe("FileSyncer - syncs that overlap", () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "beam-sync-test-"));
+    writeFileSync(join(dir, "app.js"), "console.log('hello');\n");
+    jest.spyOn(console, "log").mockImplementation(() => undefined);
+    jest.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  // The gateway already holds every archive it is asked about, and takes a
+  // moment to say so. `inFlight` is how many syncs are talking to it at once.
+  function gatewayHoldingEveryObject() {
+    const state = { inFlight: 0, peak: 0, lookups: 0 };
+    jest.spyOn(beamClient, "request").mockImplementation(async (r) => {
+      state.lookups++;
+      state.peak = Math.max(state.peak, ++state.inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      state.inFlight--;
+      return { data: { ok: true, exists: true, objectId: `object-for-${String(r.url).split("/").pop()}` } };
+    });
+    return state;
+  }
+
+  test("each of them succeeds, one after another", async () => {
+    const gateway = gatewayHoldingEveryObject();
+
+    // Two sandboxes of different shapes created together sync like this: each
+    // has its own syncer, and neither sends any files.
+    const results = await Promise.all([
+      new FileSyncer(dir).sync(["*"]),
+      new FileSyncer(dir).sync(["*"]),
+      new FileSyncer(dir).sync(["*"]),
+    ]);
+
+    expect(results.map((r) => r.success)).toEqual([true, true, true]);
+    expect(new Set(results.map((r) => r.objectId)).size).toBe(1);
+    expect(results[0].objectId).toMatch(/^object-for-[a-f0-9]{64}$/);
+    expect(gateway.lookups).toBe(3);
+    expect(gateway.peak).toBe(1);
+  });
+
+  test("one that fails does not hold up the next", async () => {
+    const request = jest.spyOn(beamClient, "request")
+      .mockRejectedValueOnce(new Error("gateway unavailable"))
+      .mockResolvedValueOnce({ data: { ok: true, exists: true, objectId: "object-1" } });
+
+    const [first, second] = await Promise.allSettled([
+      new FileSyncer(dir).sync(["*"]),
+      new FileSyncer(dir).sync(["*"]),
+    ]);
+
+    expect(first).toMatchObject({ status: "rejected", reason: new Error("gateway unavailable") });
+    expect(second).toMatchObject({ status: "fulfilled", value: { success: true, objectId: "object-1" } });
+    expect(request).toHaveBeenCalledTimes(2);
   });
 });

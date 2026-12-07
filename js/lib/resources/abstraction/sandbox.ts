@@ -13,11 +13,18 @@ import type {
   PodSandboxListFilesResponse,
   PodSandboxCreateDirectoryResponse,
   PodSandboxListUrlsResponse,
+  PodSandboxPauseResponse,
+  PodSandboxResumeResponse,
+  PodSandboxStatusResponse,
   PodInstanceData,
   CreatePodResponse,
   ExecOptions,
 } from "../../types/pod";
 import beamClient from "../../client";
+
+// Pausing saves the sandbox's memory, and resuming waits for the container
+// that was saved to be gone and for the new one to take commands.
+const PAUSE_RESUME_TIMEOUT_MS = 120000;
 
 /** Error thrown when connecting to a sandbox fails. */
 export class SandboxConnectionError extends Error {}
@@ -78,6 +85,9 @@ export class Sandbox extends Pod {
 
   /**
    * Connect to an existing sandbox instance by ID.
+   *
+   * Connecting to a paused sandbox does not start it: call `resume()` on the
+   * instance that is returned.
    *
    * Parameters:
    * - id (string): The container ID of the existing sandbox instance.
@@ -383,6 +393,73 @@ export class SandboxInstance extends PodInstance {
     if (!data.ok)
       throw new SandboxProcessError(data.errorMsg || "Failed to snapshot");
     return data.checkpointId;
+  }
+
+  /**
+   * Pause the sandbox.
+   *
+   * Saves the sandbox's running processes, memory and filesystem, then stops
+   * its container, so a paused sandbox uses no CPU, memory or GPU. `resume()`
+   * starts it again with the same sandbox ID. A paused sandbox can be resumed
+   * for 7 days, and `terminate()` discards it.
+   *
+   * While a sandbox is paused its status is "paused", and running commands,
+   * reading files and its URLs fail until it is resumed.
+   *
+   * @returns string - The ID of the memory snapshot the sandbox was saved as.
+   */
+  public async pause(): Promise<string> {
+    const resp = await beamClient.request({
+      method: "POST",
+      url: `/api/v1/gateway/pods/${this.containerId}/pause`,
+      data: {},
+      timeout: PAUSE_RESUME_TIMEOUT_MS,
+    });
+    const data = resp.data as PodSandboxPauseResponse;
+    if (!data.ok)
+      throw new SandboxProcessError(data.errorMsg || "Failed to pause sandbox");
+    return data.checkpointId;
+  }
+
+  /**
+   * Resume a paused sandbox.
+   *
+   * Starts the sandbox again from where `pause()` saved it, with its
+   * processes running and the same sandbox ID, and returns once it takes
+   * commands. Resuming a sandbox that is already running does nothing.
+   *
+   * Throws: SandboxConnectionError if the sandbox is not paused, or cannot be
+   * started.
+   */
+  public async resume(): Promise<void> {
+    const resp = await beamClient.request({
+      method: "POST",
+      url: `/api/v1/gateway/pods/${this.containerId}/resume`,
+      data: {},
+      timeout: PAUSE_RESUME_TIMEOUT_MS,
+    });
+    const data = resp.data as PodSandboxResumeResponse;
+    if (!data.ok)
+      throw new SandboxConnectionError(
+        data.errorMsg || "Failed to resume sandbox",
+      );
+  }
+
+  /**
+   * Get the status of the sandbox: "pending", "running", "stopping", "paused"
+   * or "exited".
+   */
+  public async status(): Promise<string> {
+    const resp = await beamClient.request({
+      method: "GET",
+      url: `/api/v1/gateway/pods/${this.containerId}/status`,
+    });
+    const data = resp.data as PodSandboxStatusResponse;
+    if (!data.ok)
+      throw new SandboxProcessError(
+        data.errorMsg || "Failed to get sandbox status",
+      );
+    return data.status;
   }
 
   /**

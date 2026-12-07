@@ -317,6 +317,17 @@ export interface PodSandboxSnapshotResponse {
   checkpointId: string;
 }
 
+export interface PodSandboxPauseResponse {
+  ok: boolean;
+  errorMsg: string;
+  checkpointId: string;
+}
+
+export interface PodSandboxResumeResponse {
+  ok: boolean;
+  errorMsg: string;
+}
+
 export interface PodSandboxCreateImageFromFilesystemRequest {
   stubId: string;
   containerId: string;

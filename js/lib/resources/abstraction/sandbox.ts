@@ -1,3 +1,4 @@
+import { randomUUID } from "crypto";
 import * as fs from "fs";
 import { Pod, PodInstance } from "./pod";
 import { CreateStubConfig } from "./stub";
@@ -17,7 +18,7 @@ import type {
   CreatePodResponse,
   ExecOptions,
 } from "../../types/pod";
-import beamClient from "../../client";
+import beamClient, { beamOpts } from "../../client";
 
 /** Error thrown when connecting to a sandbox fails. */
 export class SandboxConnectionError extends Error {}
@@ -35,6 +36,56 @@ function shellQuote(arg: string): string {
   if (arg === "") return "''";
   // Simple POSIX single-quote escaping
   return `'${arg.replace(/'/g, "'\\''")}'`;
+}
+
+// A file larger than one range moves as several, a few at a time.
+//
+// Uploads: a sandbox runs a command of its own for every range it is sent, so
+// fewer, larger ranges cost it less.
+//
+// Downloads: the gateway answers a request with at most 4 MiB, and its HTTP
+// API rejects a response that reaches that size, so reads ask for less.
+const UPLOAD_RANGE_BYTES = 8 * 1024 * 1024;
+const DOWNLOAD_RANGE_BYTES = 3 * 1024 * 1024;
+const FILE_RANGE_CONCURRENCY = 8;
+
+// Ranges sent together share the connection's speed, and a proxy on the way
+// may take a whole range before forwarding it. Either leaves a request quiet
+// for longer than a single request is given, so these wait longer.
+const FILE_RANGE_TIMEOUT_MS = 5 * 60 * 1000;
+
+function fileRangeTimeout(): number {
+  return Math.max(beamOpts.timeout ?? 0, FILE_RANGE_TIMEOUT_MS);
+}
+
+/** Runs task for every item, at most `concurrency` at a time, and stops starting new ones after a failure. */
+async function forEachConcurrently<T>(
+  items: T[],
+  concurrency: number,
+  task: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && next < items.length) {
+      const item = items[next++];
+      try {
+        await task(item);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  const workers = Array.from(
+    { length: Math.min(concurrency, items.length) },
+    worker,
+  );
+  // Let the ranges in flight settle before reporting the first failure, so
+  // none is still writing when the caller cleans up.
+  const results = await Promise.allSettled(workers);
+  const rejected = results.find((result) => result.status === "rejected");
+  if (rejected) throw (rejected as PromiseRejectedResult).reason;
 }
 
 /**
@@ -1085,21 +1136,95 @@ export class SandboxFileSystem {
     await this.writeBytes(sandboxPath, fs.readFileSync(localPath));
   }
 
-  /** Write bytes to a file in the sandbox. */
+  /**
+   * Write bytes to a file in the sandbox.
+   *
+   * A file larger than 8 MiB is uploaded in ranges to a temporary file beside
+   * the destination and moved into place once all of it has arrived, so a
+   * failed upload leaves the destination as it was.
+   */
   public async writeBytes(
     sandboxPath: string,
     content: Buffer | Uint8Array | string,
     mode: number = 0o644,
   ): Promise<void> {
     const buf = Buffer.isBuffer(content) ? content : Buffer.from(content);
+    if (buf.length <= UPLOAD_RANGE_BYTES) {
+      await this.uploadRange(sandboxPath, buf, 0, mode);
+      return;
+    }
+
+    const staged = `${sandboxPath}.beam-upload-${randomUUID()}`;
+    try {
+      const timeout = fileRangeTimeout();
+      // The range at offset 0 creates the file; the others write into it.
+      await this.uploadRange(
+        staged,
+        buf.subarray(0, UPLOAD_RANGE_BYTES),
+        0,
+        mode,
+        timeout,
+      );
+      const offsets: number[] = [];
+      for (
+        let offset = UPLOAD_RANGE_BYTES;
+        offset < buf.length;
+        offset += UPLOAD_RANGE_BYTES
+      ) {
+        offsets.push(offset);
+      }
+      await forEachConcurrently(offsets, FILE_RANGE_CONCURRENCY, (offset) =>
+        this.uploadRange(
+          staged,
+          buf.subarray(offset, offset + UPLOAD_RANGE_BYTES),
+          offset,
+          mode,
+          timeout,
+        ),
+      );
+
+      // A gateway from before ranged uploads ignores the offset and keeps
+      // only the last range.
+      const { size } = await this.statFile(staged);
+      if (size !== buf.length) {
+        throw new SandboxFileSystemError(
+          `Upload of ${sandboxPath} is incomplete: ${size} of ${buf.length} bytes arrived`,
+        );
+      }
+
+      const move = await this.sandbox_instance.exec(
+        ["mv", "--", staged, sandboxPath],
+        { wait: true },
+      );
+      if ((await move.wait()) !== 0) {
+        throw new SandboxFileSystemError(
+          (await move.stderr.read()).trim() ||
+            `Failed to move the uploaded file to ${sandboxPath}`,
+        );
+      }
+    } catch (error) {
+      await this.deleteFile(staged).catch(() => {});
+      throw error;
+    }
+  }
+
+  private async uploadRange(
+    sandboxPath: string,
+    range: Buffer,
+    offset: number,
+    mode: number,
+    timeout?: number,
+  ): Promise<void> {
     const resp = await beamClient.request({
       method: "POST",
       url: `api/v1/gateway/pods/${this.sandbox_instance.containerId}/files/upload`,
       data: {
         containerPath: sandboxPath,
         mode,
-        data: buf.toString("base64"),
+        data: range.toString("base64"),
+        ...(offset > 0 ? { offset } : {}),
       },
+      ...(timeout ? { timeout } : {}),
     });
     const data = resp.data as { ok: boolean; errorMsg?: string };
     if (!data.ok)
@@ -1132,18 +1257,73 @@ export class SandboxFileSystem {
 
   /** Read a file from the sandbox as bytes. */
   public async readBytes(sandboxPath: string): Promise<Buffer> {
+    const first = await this.downloadRange(
+      sandboxPath,
+      0,
+      DOWNLOAD_RANGE_BYTES,
+    );
+    // A short range is the whole file. So is a longer one: a gateway from
+    // before ranged downloads ignores the range and sends everything.
+    if (first.length !== DOWNLOAD_RANGE_BYTES) return first;
+
+    // The rest is read up to the size the file has now, so a file that is
+    // still being appended to comes back as it was at this point.
+    const { size } = await this.statFile(sandboxPath);
+    if (size <= first.length) return first;
+
+    const content = Buffer.alloc(size);
+    first.copy(content);
+    const offsets: number[] = [];
+    for (
+      let offset = DOWNLOAD_RANGE_BYTES;
+      offset < size;
+      offset += DOWNLOAD_RANGE_BYTES
+    ) {
+      offsets.push(offset);
+    }
+    const timeout = fileRangeTimeout();
+    await forEachConcurrently(
+      offsets,
+      FILE_RANGE_CONCURRENCY,
+      async (offset) => {
+        const length = Math.min(DOWNLOAD_RANGE_BYTES, size - offset);
+        const range = await this.downloadRange(
+          sandboxPath,
+          offset,
+          length,
+          timeout,
+        );
+        if (range.length !== length) {
+          throw new SandboxFileSystemError(
+            `${sandboxPath} changed while it was being downloaded`,
+          );
+        }
+        range.copy(content, offset);
+      },
+    );
+    return content;
+  }
+
+  private async downloadRange(
+    sandboxPath: string,
+    offset: number,
+    length: number,
+    timeout?: number,
+  ): Promise<Buffer> {
     const resp = await beamClient.request({
       method: "GET",
       url: `api/v1/gateway/pods/${
         this.sandbox_instance.containerId
       }/files/download/${encodeURIComponent(sandboxPath)}`,
+      params: { offset, length },
+      ...(timeout ? { timeout } : {}),
     });
     const data = resp.data as { ok: boolean; errorMsg?: string; data?: string };
-    if (!data.ok || data.data === undefined)
+    if (!data.ok)
       throw new SandboxFileSystemError(
         data.errorMsg || "Failed to download file",
       );
-    return Buffer.from(data.data, "base64");
+    return Buffer.from(data.data ?? "", "base64");
   }
 
   /** Read a file from the sandbox as UTF-8 text. */

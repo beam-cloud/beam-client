@@ -19,7 +19,10 @@ import beamClient from "./client";
 
 // Global workspace object id to signal to any other threads that the workspace has already been synced
 let _workspaceObjectId = "";
-let _syncLock = false;
+
+// Syncs run one after another: the first to sync the workspace tells the rest
+// that it is done, and each archive is written to a file named for the time.
+let _lastSync: Promise<unknown> = Promise.resolve();
 
 export function setWorkspaceObjectId(objectId: string): void {
   _workspaceObjectId = objectId;
@@ -339,24 +342,18 @@ export class FileSyncer {
     includePatterns: string[] = [],
     cacheObjectId: boolean = true
   ): Promise<FileSyncResult> {
-    // Simple lock mechanism
-    if (_syncLock) {
-      console.log("Sync already in progress");
-      return { success: false, objectId: "" };
-    }
-
-    try {
-      _syncLock = true;
-
+    // A sync that finds another under way waits for it. It used to fail, and
+    // with it the second of two sandboxes that were created together.
+    const sync = _lastSync.then(() => {
       if (this.isWorkspaceDir && getWorkspaceObjectId() !== "") {
         console.log("Files already synced");
         return { success: true, objectId: getWorkspaceObjectId() };
       }
 
-      return await this._sync(ignorePatterns, includePatterns, cacheObjectId);
-    } finally {
-      _syncLock = false;
-    }
+      return this._sync(ignorePatterns, includePatterns, cacheObjectId);
+    });
+    _lastSync = sync.catch(() => undefined);
+    return sync;
   }
 
   private async _sync(

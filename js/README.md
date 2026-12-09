@@ -144,6 +144,23 @@ const restored = await Sandbox.createFromSnapshot(checkpointId);
 console.log(restored.sandboxId);
 ```
 
+## Pause and resume
+
+`pause()` saves a sandbox's processes, memory and files and stops its container, so a paused sandbox uses no compute. `resume()` starts it again under the same sandbox ID.
+
+```typescript
+await sb.fs.writeText("/workspace/notes.txt", "still here");
+await sb.pause();
+console.log(await sb.status()); // "paused"
+
+// Later, from this process or another one
+const same = await Sandbox.connect(sb.sandboxId);
+await same.resume();
+console.log(await same.fs.readText("/workspace/notes.txt"));
+```
+
+A paused sandbox can be resumed for 7 days. `terminate()` discards it.
+
 ## Docker
 
 Install Docker in the image and enable the managed daemon explicitly:

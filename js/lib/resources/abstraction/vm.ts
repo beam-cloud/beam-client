@@ -13,6 +13,7 @@ import type {
   VMConnectOptions,
   VMCreateOptions,
   VMExecOptions,
+  VMForkOptions,
   VMInfo,
   VMListOptions,
   VMLogsOptions,
@@ -88,6 +89,7 @@ export class VM extends VMAccess {
       "idleAction",
       "autoResume",
       "pool",
+      "cpuTier",
       "template",
       "snapshot",
       "metadata",
@@ -274,6 +276,7 @@ export class VM extends VMAccess {
       ["idleAction", "idle_action"],
       ["autoResume", "auto_resume"],
       ["pool", "pool"],
+      ["cpuTier", "cpu_tier"],
       ["blockNetwork", "block_network"],
       ["allowList", "allow_list"],
     ];
@@ -802,7 +805,7 @@ export class VM extends VMAccess {
   ): Promise<VMArtifact> {
     return this.templates.create({ name, description });
   }
-  async fork(name?: string, opts: VMCreateOptions = {}): Promise<VM> {
+  async fork(name?: string, opts: VMForkOptions = {}): Promise<VM> {
     const child = new VM({
       sshKeyPath: this.config.sshKeyPath,
       sshPublicKey: this.config.sshPublicKey,
@@ -810,6 +813,7 @@ export class VM extends VMAccess {
       await this.action("fork", {
         name: name || "",
         ssh_public_key: this.config.sshPublicKey || (await this.publicKey()),
+        cpu_tier: opts.cpuTier,
       }),
     );
     return opts.wait === false ? child : child.wait(opts);

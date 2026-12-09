@@ -107,6 +107,14 @@ skips creating the visible stop snapshot while retaining the durable root.
 `pause()` saves RAM plus the paired disk state. `close()` only releases local
 connections and watchers; it does not stop, pause or delete the VM.
 
+`cpuTier` selects CPU capacity: `"spot"`, `"shared"` or `"performance"`, which
+does not overbook vCPUs. Omitted, a VM uses the workspace's default tier. Change it
+while the VM is stopped with `vm.update({ cpuTier: "performance" })`; a fork
+keeps its source's tier unless you pass `vm.fork(name, { cpuTier })`. Spot
+capacity can be reclaimed: the VM stops with `vm.info.stopReason` set to
+`"preempted"` and stays stopped until you start it.
+[Rates and behavior](https://www.beam.cloud/pricing#cpu-capacity).
+
 Creation uses a generated `requestId` UUID and freezes the prepared image,
 keys and request on the object. Repeating `create()` on that object submits
 the identical request. Supply your own UUID and identical configuration to

@@ -3,6 +3,7 @@ import { AutoscalerConfig } from "./autoscaler";
 import { TaskPolicyConfig } from "./task";
 import { PricingPolicyConfig } from "./pricing";
 import { Schema } from "./schema";
+import { CpuTier } from "./common";
 import BaseData from "./base";
 
 export interface Stub extends BaseData {
@@ -51,6 +52,7 @@ export interface GetOrCreateStubRequest {
   appName: string;
   pythonVersion: string;
   cpu: number;
+  cpuTier?: CpuTier;
   memory: number;
   gpu: string;
   gpuCount: number;
@@ -75,6 +77,7 @@ export interface GetOrCreateStubRequest {
   blockNetwork: boolean;
   allowList?: string[];
   dockerEnabled: boolean;
+  useVm?: boolean;
 }
 
 export interface GetOrCreateStubResponse {

@@ -57,7 +57,7 @@ export {
   PythonVersion,
   GpuType,
 } from "./types/common";
-export type { GpuTypeAlias } from "./types/common";
+export type { CpuTier, CpuTierCatalog, GpuTypeAlias } from "./types/common";
 
 // Export stub types and constants
 export * from "./types/stub";

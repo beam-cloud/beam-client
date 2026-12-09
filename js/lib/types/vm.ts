@@ -1,5 +1,6 @@
 import type { Image } from "../resources/abstraction/image";
 import type { Volume } from "../resources/volume";
+import type { CpuTier } from "./common";
 import type { ExecOptions } from "./pod";
 import type { VolumeGateway } from "./volume";
 
@@ -32,6 +33,8 @@ export interface VMConfig {
   image?: Image;
   /** CPU cores, or millicores such as "1000m". Default: 4 cores. */
   cpu?: number | string;
+  /** Default: the workspace's default tier, except on private pools, which have none. */
+  cpuTier?: CpuTier;
   /** MiB, or a quantity such as "8Gi". Default: 8192 MiB. */
   memory?: number | string;
   /** Writable root capacity, 1–100 GiB. Default: "50Gi". */
@@ -77,6 +80,10 @@ export interface VMWaitOptions {
 export interface VMCreateOptions extends VMWaitOptions {
   wait?: boolean;
 }
+export interface VMForkOptions extends VMCreateOptions {
+  /** Default: the source VM's tier. */
+  cpuTier?: CpuTier;
+}
 export interface VMStartOptions extends VMCreateOptions {
   /** Discard saved RAM and cold boot from disk. */
   cold?: boolean;
@@ -98,6 +105,8 @@ export interface VMUpdateOptions {
   metadata?: Record<string, string>;
   blockNetwork?: boolean;
   allowList?: string[];
+  /** Change only while stopped. */
+  cpuTier?: CpuTier;
 }
 export interface VMExecOptions extends ExecOptions {
   /** Text or bytes uploaded before execution, followed by EOF. */
@@ -112,6 +121,7 @@ export interface VMProcessWaitOptions {
 export interface VMSpec {
   imageId: string;
   cpu: number;
+  cpuTier?: CpuTier;
   memory: number;
   diskSize: string;
   desktop: boolean;
@@ -144,6 +154,8 @@ export interface VMInfo {
   desiredState: string;
   status: VMStatus;
   error?: string;
+  /** "preempted" when Spot capacity was reclaimed; the VM stays stopped until started. */
+  stopReason?: string;
   generation: number;
   launchAttempts: number;
   everRunning: boolean;

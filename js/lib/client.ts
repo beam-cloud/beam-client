@@ -1,5 +1,5 @@
 import axios, { Axios, AxiosRequestConfig } from "axios";
-import type { CPUTierCatalog } from "./types/pricing";
+import type { CpuTierCatalog } from "./types/common";
 import { camelCaseToSnakeCaseKeys } from "./util";
 
 export interface BeamClientOpts {
@@ -44,7 +44,7 @@ class BeamClient {
     return await this._client.request(config);
   }
 
-  public async cpuTiers(): Promise<CPUTierCatalog> {
+  public async cpuTiers(): Promise<CpuTierCatalog> {
     const response = await this.request({
       method: "GET",
       url: "/api/v1/gateway/cpu-tiers",

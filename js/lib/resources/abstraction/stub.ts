@@ -1,13 +1,12 @@
 import * as path from "path";
 import { createHash } from "crypto";
 import beamClient from "../../client";
-import { GpuType, GpuTypeAlias } from "../../types/common";
+import { CpuTier, GpuType, GpuTypeAlias } from "../../types/common";
 import { Image } from "./image";
 import { Volume } from "../volume";
 import { FileSyncer } from "../../sync";
 import { Autoscaler, QueueDepthAutoscaler } from "../../types/autoscaler";
 import { TaskPolicy } from "../../types/task";
-import type { CpuTier } from "../../types/pricing";
 import { PricingPolicy } from "../../types/pricing";
 import { Schema } from "../../types/schema";
 import {
@@ -28,11 +27,10 @@ import {
 } from "../../util";
 
 export interface StubConfig {
-  cpuTier?: CpuTier;
-  useVm?: boolean;
   name: string;
   app: string;
   cpu: number | string;
+  cpuTier?: CpuTier;
   memory: number | string;
   gpu: GpuTypeAlias | GpuTypeAlias[];
   gpuCount: number;
@@ -60,6 +58,7 @@ export interface StubConfig {
   blockNetwork: boolean;
   allowList?: string[];
   dockerEnabled: boolean;
+  useVm?: boolean;
 }
 
 export interface CreateStubConfig extends Partial<StubConfig> {
@@ -92,7 +91,7 @@ export class StubBuilder {
   public imageId?: string = "";
   public objectId?: string = "";
   public lastError?: Error;
-  private defaultMemory: boolean;
+  private memoryDefaulted: boolean;
 
   constructor({
     name,
@@ -101,10 +100,9 @@ export class StubBuilder {
     image,
     callbackUrl = "",
     cpu = 1,
+    cpuTier,
     ports = [],
     memory,
-    cpuTier,
-    useVm = false,
     gpuCount = 0,
     volumes = [],
     gpu = GpuType.NoGPU,
@@ -125,6 +123,7 @@ export class StubBuilder {
     blockNetwork = false,
     allowList = undefined,
     dockerEnabled = false,
+    useVm = false,
   }: CreateStubConfig) {
     this.config = {} as StubConfig;
     this.config.name = name;
@@ -133,10 +132,9 @@ export class StubBuilder {
     this.config.image = image || new Image({});
     this.config.callbackUrl = callbackUrl;
     this.config.cpu = cpu;
-    this.defaultMemory = memory === undefined;
-    this.config.memory = memory ?? 128;
     this.config.cpuTier = cpuTier;
-    this.config.useVm = useVm || undefined;
+    this.memoryDefaulted = memory === undefined;
+    this.config.memory = memory ?? 128;
     this.config.gpu = gpu;
     this.config.gpuCount = gpuCount;
     this.config.volumes = volumes;
@@ -158,6 +156,8 @@ export class StubBuilder {
     this.config.blockNetwork = blockNetwork;
     this.config.allowList = allowList;
     this.config.dockerEnabled = dockerEnabled;
+    // Keep existing runtime preparation cache keys stable.
+    this.config.useVm = useVm || undefined;
 
     if (this.config.blockNetwork && this.config.allowList !== undefined) {
       throw new Error(
@@ -338,14 +338,17 @@ export class StubBuilder {
 
     // Create stub if not already created
     if (!this.stubCreated) {
-      if (
-        this.config.useVm &&
-        this.defaultMemory &&
-        parseGpu(this.config.gpu).length === 0
-      ) {
-        const tier =
-          this.config.cpuTier || (await beamClient.cpuTiers()).default_cpu_tier;
-        if (tier) this.config.memory = 1024;
+      // CPU tier VMs need 1 GiB. Without a tier, the workspace default applies.
+      if (this.config.useVm && this.memoryDefaulted && !parseGpu(this.config.gpu)) {
+        try {
+          const tier =
+            this.config.cpuTier || (await beamClient.cpuTiers()).default_cpu_tier;
+          if (tier) this.config.memory = 1024;
+        } catch (error) {
+          this.lastError = error instanceof Error ? error : new Error(String(error));
+          console.error("Failed to get the workspace CPU tier:", error);
+          return false;
+        }
       }
       const stubRequest: GetOrCreateStubRequest = {
         objectId: this.objectId!,
@@ -356,7 +359,6 @@ export class StubBuilder {
         pythonVersion: this.config.image?.config.pythonVersion || "python3.10",
         cpu: parseCpu(this.config.cpu),
         cpuTier: this.config.cpuTier,
-        useVm: this.config.useVm,
         memory: parseMemory(this.config.memory),
         gpu: parseGpu(this.config.gpu),
         gpuCount: this.config.gpuCount,
@@ -397,6 +399,7 @@ export class StubBuilder {
         blockNetwork: this.config.blockNetwork,
         allowList: this.config.allowList,
         dockerEnabled: this.config.dockerEnabled,
+        useVm: this.config.useVm,
       };
 
       try {

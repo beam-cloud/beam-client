@@ -54,7 +54,6 @@ def __getattr__(name):
 
 
 __all__ = [
-    "CpuTier",
     "Map",
     "Image",
     "Queue",
@@ -69,6 +68,7 @@ __all__ = [
     "Container",
     "env",
     "PythonVersion",
+    "CpuTier",
     "GpuType",
     "Output",
     "QueueDepthAutoscaler",

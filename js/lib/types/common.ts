@@ -89,3 +89,12 @@ export type GpuTypeLiteral =
   | "L40S";
 
 export type GpuTypeAlias = GpuType | GpuTypeLiteral;
+
+/** CPU capacity, selected per workload. Performance does not overbook vCPUs. */
+export type CpuTier = "spot" | "shared" | "performance";
+
+/** The workspace's CPU tier policy, as the gateway returns it. */
+export interface CpuTierCatalog {
+  enabled: boolean;
+  default_cpu_tier: CpuTier | "";
+}

@@ -1,4 +1,3 @@
-import type { CpuTier } from "../../types/pricing";
 import { randomUUID } from "crypto";
 import { Image } from "./image";
 import {
@@ -14,6 +13,7 @@ import type {
   VMConnectOptions,
   VMCreateOptions,
   VMExecOptions,
+  VMForkOptions,
   VMInfo,
   VMListOptions,
   VMLogsOptions,
@@ -805,15 +805,15 @@ export class VM extends VMAccess {
   ): Promise<VMArtifact> {
     return this.templates.create({ name, description });
   }
-  async fork(name?: string, opts: VMCreateOptions & { cpuTier?: CpuTier } = {}): Promise<VM> {
+  async fork(name?: string, opts: VMForkOptions = {}): Promise<VM> {
     const child = new VM({
       sshKeyPath: this.config.sshKeyPath,
       sshPublicKey: this.config.sshPublicKey,
     }).setInfo(
       await this.action("fork", {
-        cpu_tier: opts.cpuTier,
         name: name || "",
         ssh_public_key: this.config.sshPublicKey || (await this.publicKey()),
+        cpu_tier: opts.cpuTier,
       }),
     );
     return opts.wait === false ? child : child.wait(opts);

@@ -544,7 +544,7 @@ export class SandboxInstance extends PodInstance {
    */
   public async updateTtl(ttl: number): Promise<void> {
     const resp = await beamClient.request({
-      method: "PATCH",
+      method: "POST",
       url: `/api/v1/gateway/pods/${this.containerId}/ttl`,
       data: { ttl },
     });

@@ -26,6 +26,10 @@ on:
         description: Leave empty for the next version. To choose one, release one package at a time
         type: string
         default: ""
+      beta9_version:
+        description: The oldest beta9 that beam-client accepts, such as 0.1.304. Leave empty for the newest
+        type: string
+        default: ""
   pull_request:
     paths:
       - .github/workflows/release.yml
@@ -58,6 +62,11 @@ jobs:
         if: inputs.package == 'both' && inputs.version != ''
         run: |
           echo "::error::beam-client and beam-js have different versions. To choose one, release one package at a time."
+          exit 1
+      - name: Refuse a beta9 version for beam-js
+        if: inputs.package == 'beam-js' && inputs.beta9_version != ''
+        run: |
+          echo "::error::beam-js doesn't use beta9. Leave its version empty."
           exit 1
       - name: Test the version picker
         working-directory: .github/scripts
@@ -108,11 +117,22 @@ jobs:
         env:
           TYPE: ${{ inputs.type || 'pre-release' }}
           VERSION: ${{ inputs.version }}
+          BETA9: ${{ inputs.beta9_version }}
         run: |
           version=$(python3 .github/scripts/sdk_version.py pypi:beam-client "$TYPE" ${VERSION:+"$VERSION"})
-          # Require the newest beta9. pip only installs a beta9 pre-release if beam-client asks for one,
-          # so only a beam-client pre-release does.
-          beta9=$(python3 .github/scripts/sdk_version.py --latest pypi:beta9 "$TYPE")
+          # Require the newest beta9, unless someone chose one. pip only installs a beta9 pre-release if
+          # beam-client asks for one, so only a beam-client pre-release does.
+          if [[ -z $BETA9 ]]; then
+            beta9=$(python3 .github/scripts/sdk_version.py --latest pypi:beta9 "$TYPE")
+          elif [[ ! $BETA9 =~ ^[0-9]+\.[0-9]+\.[0-9]+(rc[0-9]+)?$ ]]; then
+            echo "::error::$BETA9 is not a version like 0.1.304 or 0.1.304rc1."; exit 1
+          elif [[ $BETA9 == *rc* && $TYPE == release ]]; then
+            echo "::error::beta9 $BETA9 is a pre-release, so only a beam-client pre-release can require it."; exit 1
+          elif ! curl -fsS --max-time 20 -o /dev/null "https://pypi.org/pypi/beta9/$BETA9/json"; then
+            echo "::error::Can't find beta9 $BETA9 on PyPI."; exit 1
+          else
+            beta9=$BETA9
+          fi
           { echo "version=$version"; echo "beta9=$beta9"; } >> "$GITHUB_OUTPUT"
           echo "### beam-client $version, with beta9 $beta9 or newer" >> "$GITHUB_STEP_SUMMARY"
       - name: Build
@@ -120,12 +140,13 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           BETA9: ${{ steps.version.outputs.beta9 }}
         run: python/scripts/build-release.sh "$VERSION" "$BETA9" dist
-      - name: Check that it installs and runs
+      - name: Check that it installs and runs with the oldest beta9 it accepts
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          BETA9: ${{ steps.version.outputs.beta9 }}
         run: |
           uv venv --python 3.11 "$RUNNER_TEMP/installed"
-          uv pip install --python "$RUNNER_TEMP/installed/bin/python" dist/*.whl
+          uv pip install --python "$RUNNER_TEMP/installed/bin/python" dist/*.whl "beta9==$BETA9"
           cd "$RUNNER_TEMP"
           installed/bin/python -c 'from beam import VM, Image, Client'
           installed/bin/beam --version | grep -F "$VERSION"

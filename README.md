@@ -269,6 +269,10 @@ on their own machine, inside our network. That machine rebuilds the same commit,
 checks that it matches, and publishes it. GitHub has no credentials for PyPI or
 npm. Don't bump the versions in `pyproject.toml` or `package.json`.
 
+`beam-client` requires the newest `beta9` on PyPI, or newer. So to move it to a
+new `beta9`, release `beta9` first. To accept an older one, set
+**beta9_version**.
+
 Install a pre-release with `pip install --pre beam-client` or
 `npm install @beamcloud/beam-js@rc`.
 

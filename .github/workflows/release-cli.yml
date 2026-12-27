@@ -83,9 +83,13 @@ jobs:
 
       - name: Build Python wheel
         run: |
+          # Releases don't bump the version in git, so set it here.
+          python -c 'import os, re; p = "pyproject.toml"; s = open(p).read(); open(p, "w").write(re.sub(r"(?m)^version = .*$", "version = \"" + os.environ["APP_VERSION"] + "\"", s, count=1))'
           python -m pip install --upgrade build
           python -m build --wheel
           cp dist/*.whl ../pyapp-latest/beam-client.whl
+        env:
+          APP_VERSION: ${{ steps.set-build-info.outputs.app_version }}
         working-directory: python
 
       - name: Build binary

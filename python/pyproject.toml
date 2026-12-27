@@ -1,5 +1,6 @@
 [tool.poetry]
 name = "beam-client"
+# Releases set the version, and the oldest beta9 below, themselves. See Releases in the README.
 version = "0.2.242"
 description = ""
 authors = ["beam.cloud <support@beam.cloud>"]

@@ -1,0 +1,288 @@
+name: Release
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Release {0} ({1})', inputs.package, inputs.version || inputs.type) || 'Check the release builds' }}
+
+# Run it by hand from master to release beam-client to PyPI, beam-js to npm, or
+# both. It picks the next version, tests and builds it, then waits. To publish,
+# a Beam maintainer approves it on their own machine, inside our network.
+#
+# Nothing here can publish. This workflow has no PyPI or npm credentials, and
+# must not get any: no tokens, and no trusted publishers. The approver's machine
+# rebuilds this commit, checks that it matches the build made here, and uploads
+# it. See "Releases" in the README.
+#
+# Pull requests that change the release builds run them without the release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        type: choice
+        options: [beam-client (Python), beam-js, both]
+      type:
+        description: Pre-releases are only installed by people who ask for them
+        type: choice
+        options: [pre-release, release]
+      version:
+        description: Leave empty for the next version. To choose one, release one package at a time
+        type: string
+        default: ""
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/scripts/sdk_version.py
+      - .github/scripts/test_sdk_version.py
+      - python/scripts/build-release.sh
+      - python/build-constraints.txt
+      - js/scripts/**
+      - js/package-lock.json
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && 'release' || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check the request
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Refuse one version for two packages
+        if: inputs.package == 'both' && inputs.version != ''
+        run: |
+          echo "::error::beam-client and beam-js have different versions. To choose one, release one package at a time."
+          exit 1
+      - name: Test the version picker
+        working-directory: .github/scripts
+        run: python3 -m unittest test_sdk_version
+
+  python-test:
+    name: Test beam-client
+    needs: check
+    if: inputs.package != 'beam-js'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Test
+        working-directory: python
+        run: |
+          uv venv --python 3.11 "$RUNNER_TEMP/test"
+          uv pip install --python "$RUNNER_TEMP/test/bin/python" . pytest pytest-env
+          "$RUNNER_TEMP/test/bin/python" -m pytest
+
+  # The builds are separate from the tests, so nothing the tests install can touch them.
+  python-build:
+    name: Build beam-client
+    needs: check
+    if: inputs.package != 'beam-js'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Pick the versions
+        id: version
+        env:
+          TYPE: ${{ inputs.type || 'pre-release' }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          version=$(python3 .github/scripts/sdk_version.py pypi:beam-client "$TYPE" ${VERSION:+"$VERSION"})
+          # Require the newest beta9. pip only installs a beta9 pre-release if beam-client asks for one,
+          # so only a beam-client pre-release does.
+          beta9=$(python3 .github/scripts/sdk_version.py --latest pypi:beta9 "$TYPE")
+          { echo "version=$version"; echo "beta9=$beta9"; } >> "$GITHUB_OUTPUT"
+          echo "### beam-client $version, with beta9 $beta9 or newer" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          BETA9: ${{ steps.version.outputs.beta9 }}
+        run: python/scripts/build-release.sh "$VERSION" "$BETA9" dist
+      - name: Check that it installs and runs
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          uv venv --python 3.11 "$RUNNER_TEMP/installed"
+          uv pip install --python "$RUNNER_TEMP/installed/bin/python" dist/*.whl
+          cd "$RUNNER_TEMP"
+          installed/bin/python -c 'from beam import VM, Image, Client'
+          installed/bin/beam --version | grep -F "$VERSION"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beam-client
+          path: dist/
+          if-no-files-found: error
+
+  js-test:
+    name: Test beam-js
+    needs: check
+    if: inputs.package != 'beam-client (Python)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Test
+        working-directory: js
+        run: |
+          npm ci
+          npm test
+
+  js-build:
+    name: Build beam-js
+    needs: check
+    if: inputs.package != 'beam-client (Python)'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.x
+          package-manager-cache: false
+      - name: Pick the version
+        id: version
+        env:
+          TYPE: ${{ inputs.type || 'pre-release' }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          version=$(python3 .github/scripts/sdk_version.py npm:@beamcloud/beam-js "$TYPE" ${VERSION:+"$VERSION"})
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "### beam-js $version" >> "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: js/scripts/build-release.sh "$VERSION" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: beam-js
+          path: dist/
+          if-no-files-found: error
+
+  # The approver looks for these two job names, and for a step that starts with
+  # "Wait for approval".
+  python-publish:
+    name: Release beam-client to PyPI
+    needs: [python-test, python-build]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions: {}
+    env:
+      VERSION: ${{ needs.python-build.outputs.version }}
+    steps:
+      - name: Wait for approval
+        run: |
+          for _ in $(seq 360); do
+            files=$(curl -fsS --max-time 20 "https://pypi.org/pypi/beam-client/$VERSION/json" 2>/dev/null | jq '.urls | length' || true)
+            if [[ ${files:-0} -ge 2 ]]; then echo "beam-client $VERSION is on PyPI."; exit 0; fi
+            sleep 10
+          done
+          echo "::error::Nobody approved beam-client $VERSION within an hour. Nothing was published. Run the workflow again."
+          exit 1
+
+  js-publish:
+    name: Release beam-js to npm
+    needs: [js-test, js-build]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions: {}
+    env:
+      VERSION: ${{ needs.js-build.outputs.version }}
+    steps:
+      - name: Wait for approval
+        run: |
+          for _ in $(seq 360); do
+            if curl -fsS --max-time 20 -o /dev/null "https://registry.npmjs.org/@beamcloud%2fbeam-js/$VERSION" 2>/dev/null; then
+              echo "beam-js $VERSION is on npm."; exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::Nobody approved beam-js $VERSION within an hour. Nothing was published. Run the workflow again."
+          exit 1
+
+  python-tag:
+    name: Tag beam-client
+    needs: [python-build, python-publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TITLE: "Python: ${{ needs.python-build.outputs.version }}"
+      TAG: python/v${{ needs.python-build.outputs.version }}
+      TAGS: python/v*
+      SOURCE: python
+      URL: https://pypi.org/project/beam-client/${{ needs.python-build.outputs.version }}/
+    steps: &tag
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create the GitHub release
+        run: |
+          previous=$(git tag --list "$TAGS" --merged HEAD --sort=-creatordate | head -n 1)
+          {
+            echo "$URL"
+            if [[ -n $previous ]]; then
+              printf '\nChanges since %s:\n\n' "$previous"
+              git log --format='* %s' "$previous..HEAD" -- "$SOURCE"
+            fi
+          } > "$RUNNER_TEMP/notes.md"
+          flags=(--latest=false)
+          [[ $TAG == *rc* ]] && flags+=(--prerelease)
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"
+          echo "Released [$TITLE]($URL)." >> "$GITHUB_STEP_SUMMARY"
+
+  js-tag:
+    name: Tag beam-js
+    needs: [js-build, js-publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TITLE: "JS: ${{ needs.js-build.outputs.version }}"
+      TAG: js/v${{ needs.js-build.outputs.version }}
+      TAGS: js/v*
+      SOURCE: js
+      URL: https://www.npmjs.com/package/@beamcloud/beam-js/v/${{ needs.js-build.outputs.version }}
+    steps: *tag

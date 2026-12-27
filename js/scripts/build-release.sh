@@ -22,11 +22,11 @@ tar --exclude=./dist --exclude=./node_modules -cf - . | tar -xf - -C "$work"
 cd "$work"
 
 # Dependencies' install scripts aren't needed to build, so they don't run.
-npm ci --ignore-scripts --no-audit --no-fund --silent
+npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
 npm version "$version" --no-git-tag-version --allow-same-version >/dev/null
 npm run build --silent >&2
 assets=lib/resources/abstraction/vm-image-assets.ts
 cmp -s "$assets" "$source/$assets" || { echo "js/$assets is out of date. Run \`npm run build\` in js, and commit it." >&2; exit 1; }
 npm run test:package --silent >&2
-npm pack --ignore-scripts --silent --pack-destination "$out" >/dev/null
+npm pack --ignore-scripts --loglevel=error --pack-destination "$out" >/dev/null
 ls "$out"

@@ -75,17 +75,7 @@ Build the Python CLI wheel:
 cd python && poetry build -f wheel
 ```
 
-Publish the Python package to PyPI:
-
-```bash
-POETRY_PYPI_TOKEN_PYPI=... make publish-python
-```
-
-Publish the JS package to npm after `npm login`:
-
-```bash
-make publish-js
-```
+To publish either package, see [Releases](#releases).
 
 ### Environments
 
@@ -272,6 +262,16 @@ go run ./examples/resources
 
 ## Releases
 
+Python package and JavaScript SDK: run the **Release** workflow from `master`,
+and pick the package and **pre-release** or **release**. It picks the next
+version, tests it and builds it, then waits for a Beam maintainer to approve it
+on their own machine, inside our network. That machine rebuilds the same commit,
+checks that it matches, and publishes it. GitHub has no credentials for PyPI or
+npm. Don't bump the versions in `pyproject.toml` or `package.json`.
+
+Install a pre-release with `pip install --pre beam-client` or
+`npm install @beamcloud/beam-js@rc`.
+
 Python CLI: create a GitHub release named `cli-X.Y.Z`. `release-cli.yml` builds
 the wheel from `python/` and embeds it in the platform CLI binaries with PyApp.
 
@@ -292,13 +292,3 @@ go get github.com/beam-cloud/beam-client/go@v0.1.0
 module can fetch and import `github.com/beam-cloud/beam-client/go` from GitHub.
 The Go SDK publishes through the Git tag; it has no binary artifact.
 
-JavaScript SDK: create a GitHub release or tag named `js/vX.Y.Z`:
-
-```bash
-git tag js/v1.2.3
-git push origin js/v1.2.3
-```
-
-`release-js.yml` installs dependencies in `js/`, sets the package version from
-the tag, runs tests, builds the package, and publishes `@beamcloud/beam-js` to
-npm. Prereleases publish under the `rc` npm tag.
